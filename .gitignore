@@ -11,7 +11,7 @@ DerivedData/
 .LSOverride
 
 # Build Artifacts
-DropShelf.dmg
+*.dmg
 DropShelf.app/
 dmg_staging/
 

@@ -236,13 +236,13 @@ struct ContentView: View {
         } // Closes the new VStack
         .frame(width: settings.position == .topCenter ? 348 : 300)
         } // Closes the Group
-        .onChange(of: settings.isCollapsed) { _ in
+        .onChange(of: settings.isCollapsed) { _, _ in
             if settings.position == .topCenter {
                 // Sync hover state once after expand/collapse (cursor may already be inside or outside)
                 ShelfVisibilityController.shared.refreshHover()
             }
         }
-        .onChange(of: viewModel.showingSettings) { showing in
+        .onChange(of: viewModel.showingSettings) { _, showing in
             // topCenter: never collapse while settings is open; re-check the cursor on close
             ShelfVisibilityController.shared.setSettingsOpen(showing)
             if !showing {
@@ -262,7 +262,7 @@ struct ContentView: View {
                 }
             }
         }
-        .onChange(of: settings.isDraggingOut) { dragging in
+        .onChange(of: settings.isDraggingOut) { _, dragging in
             if !dragging && settings.position != .topCenter {
                 if !viewModel.isHovered {
                     viewModel.collapseTimer?.invalidate()
@@ -299,7 +299,7 @@ struct ContentView: View {
                 NSApp.keyWindow?.makeFirstResponder(nil)
             }
         }
-        .onChange(of: viewModel.files.isEmpty) { isEmpty in
+        .onChange(of: viewModel.files.isEmpty) { _, isEmpty in
             if isEmpty {
                 withAnimation(.snappy(duration: 0.2)) {
                     viewModel.gridContentHeight = 0
@@ -321,7 +321,7 @@ struct ContentView: View {
             }
             return true
         }
-        .onChange(of: viewModel.isDragOver) { over in
+        .onChange(of: viewModel.isDragOver) { _, over in
             if over {
                 if settings.position == .topCenter && settings.isCollapsed {
                     withAnimation(.spring(response: 0.4, dampingFraction: 1.0)) {

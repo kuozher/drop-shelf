@@ -7,7 +7,8 @@ APP_NAME="DropShelf"
 APP_BUNDLE="$APP_NAME.app"
 VERSION=$(grep -A 1 "CFBundleShortVersionString" "$APP_BUNDLE/Contents/Info.plist" | grep string | sed 's/<[^>]*>//g' | xargs)
 if [ -z "$VERSION" ]; then
-    VERSION="1.2.0"
+    echo "❌ Could not read version from $APP_BUNDLE. Please run ./package.sh first."
+    exit 1
 fi
 DMG_NAME="${APP_NAME}-v${VERSION}.dmg"
 STAGING_DIR="dmg_staging"
