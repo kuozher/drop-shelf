@@ -19,17 +19,39 @@ class DragAwareHostingView<Content: View>: NSHostingView<Content> {
     
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
         isReceivingDrag = true
-        return super.draggingEntered(sender)
+        let result = super.draggingEntered(sender)
+        ShelfVisibilityController.shared.dragInUpdated(windowPoint: sender.draggingLocation)
+        return result
+    }
+    
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        let result = super.draggingUpdated(sender)
+        ShelfVisibilityController.shared.dragInUpdated(windowPoint: sender.draggingLocation)
+        return result
     }
     
     override func draggingExited(_ sender: NSDraggingInfo?) {
         isReceivingDrag = false
         super.draggingExited(sender)
+        ShelfVisibilityController.shared.dragInEnded()
+    }
+    
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        let result = super.performDragOperation(sender)
+        ShelfVisibilityController.shared.dragInEnded()
+        return result
     }
     
     override func draggingEnded(_ sender: NSDraggingInfo) {
         isReceivingDrag = false
         super.draggingEnded(sender)
+        ShelfVisibilityController.shared.dragInEnded()
+    }
+    
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        // Keep the shelf hover tracking area in sync with view geometry changes
+        ShelfVisibilityController.shared.refreshHover()
     }
     
     override func hitTest(_ point: NSPoint) -> NSView? {
@@ -78,6 +100,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         
         let hostingView = DragAwareHostingView(rootView: contentView)
         panel.contentView = hostingView
+        ShelfVisibilityController.shared.hostView = hostingView
         
         // Initial setup for level and persistence
         panel.level = .floating
@@ -92,7 +115,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
         
         edgeTrigger.onEdgeTouch = { [weak self] in
-            print("Edge/Shake trigger received in AppDelegate")
             guard let self = self else { return }
             
             if self.settings.isCollapsed {
@@ -105,7 +127,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         NotificationCenter.default.addObserver(forName: NSNotification.Name("windowHeightChanged"), object: nil, queue: .main) { [weak self] notification in
             if let height = notification.userInfo?["height"] as? CGFloat {
                 self?.currentContentHeight = height
-                self?.updatePosition()
+                // topCenter panel frame is fixed; no reposition needed
+                if self?.settings.position != .topCenter {
+                    self?.updatePosition()
+                }
             }
         }
         

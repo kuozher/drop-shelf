@@ -19,14 +19,16 @@ struct ContentView: View {
     // Notch/menu bar height for the current screen
     private var notchHeight: CGFloat {
         guard settings.position == .topCenter,
-              let screen = NSScreen.main else { return 0 }
+              let screen = NSApp.windows.first(where: { $0 is FloatingPanel })?.screen ?? NSScreen.main else { return 0 }
         return screen.frame.maxY - screen.visibleFrame.maxY
     }
     
     var body: some View {
         Group {
             VStack(spacing: 0) {
-                if settings.position == .topCenter && settings.isCollapsed {
+                // During a drag-out the expanded card stays mounted (hidden below) so the
+                // NativeDragView dragging source survives until its session ends.
+                if settings.position == .topCenter && settings.isCollapsed && !settings.isDraggingOut {
                     CollapsedNotchView(viewModel: viewModel, settings: settings)
                         // Ignore hover on the notch view itself because the mouse can't reach it
                 } else {
@@ -195,6 +197,20 @@ struct ContentView: View {
                     bottomTrailingRadius: 16,
                     topTrailingRadius: settings.position == .topCenter ? 0 : 16
                 ))
+                // Collapsed while a drag-out is still running: keep mounted but invisible and inert
+                .opacity(settings.position == .topCenter && settings.isCollapsed ? 0 : 1)
+                .allowsHitTesting(!(settings.position == .topCenter && settings.isCollapsed))
+                .background(
+                    GeometryReader { geo in
+                        Color.clear.preference(key: ShelfCardFramePreferenceKey.self, value: geo.frame(in: .global))
+                    }
+                )
+                .onPreferenceChange(ShelfCardFramePreferenceKey.self) { frame in
+                    ShelfVisibilityController.shared.updateCardFrame(settings.position == .topCenter ? frame : .zero)
+                }
+                .onDisappear {
+                    ShelfVisibilityController.shared.updateCardFrame(.zero)
+                }
                 .onHover { hovering in
                     viewModel.isHovered = hovering
                     // Local onHover logic for other positions
@@ -220,16 +236,15 @@ struct ContentView: View {
         } // Closes the new VStack
         .frame(width: settings.position == .topCenter ? 348 : 300)
         } // Closes the Group
-        .onChange(of: settings.isCollapsed) { collapsed in
+        .onChange(of: settings.isCollapsed) { _ in
             if settings.position == .topCenter {
-                if !collapsed {
-                    startGlobalHoverCheck()
-                } else {
-                    viewModel.hoverTimer?.invalidate()
-                }
+                // Sync hover state once after expand/collapse (cursor may already be inside or outside)
+                ShelfVisibilityController.shared.refreshHover()
             }
         }
         .onChange(of: viewModel.showingSettings) { showing in
+            // topCenter: never collapse while settings is open; re-check the cursor on close
+            ShelfVisibilityController.shared.setSettingsOpen(showing)
             if !showing {
                 // When settings close, we check if we should auto-collapse based on current mouse position
                 if settings.position != .topCenter {
@@ -244,9 +259,6 @@ struct ContentView: View {
                             }
                         }
                     }
-                } else {
-                    // For topCenter, the continuous startGlobalHoverCheck will naturally pick it up,
-                    // but we can force an immediate check just to be perfectly responsive.
                 }
             }
         }
@@ -336,55 +348,6 @@ struct ContentView: View {
         let rows = ceil(Double(settings.displayCount) / 3.0)
         return (CGFloat(rows) * 110) + 30
     }
-    
-    // Global hover check to handle macOS notch deadzones
-    private func startGlobalHoverCheck() {
-        viewModel.hoverTimer?.invalidate()
-        viewModel.hoverTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { _ in
-            // Only kill the timer if we are completely collapsed or moved away from topCenter
-            guard !settings.isCollapsed, settings.position == .topCenter else {
-                viewModel.hoverTimer?.invalidate()
-                return
-            }
-            
-            // Just pause the tracking if settings are open or dragging
-            guard !viewModel.showingSettings, !settings.isDraggingOut else { return }
-            
-            // Check global mouse position against a safe zone (window center + ~200px padding)
-            let mouseLoc = NSEvent.mouseLocation
-            guard let screen = NSScreen.screens.first(where: { NSMouseInRect(mouseLoc, $0.frame, false) }) else { return }
-            
-            let safeWidth: CGFloat = 348 + 100 // 50px padding on each side
-            let safeHeight: CGFloat = self.maxAllowedContentHeight + notchHeight + 100
-            
-            let minX = screen.frame.midX - (safeWidth / 2)
-            let maxX = screen.frame.midX + (safeWidth / 2)
-            let minY = screen.frame.maxY - safeHeight
-            let maxY = screen.frame.maxY
-            
-            let isInside = mouseLoc.x >= minX && mouseLoc.x <= maxX && mouseLoc.y >= minY && mouseLoc.y <= maxY
-            
-            if !isInside {
-                // Only start the 0.4s timer if we haven't already started it
-                if viewModel.collapseTimer == nil || !viewModel.collapseTimer!.isValid {
-                    viewModel.collapseTimer = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: false) { _ in
-                        let currentMouse = NSEvent.mouseLocation
-                        let stillOutside = !(currentMouse.x >= minX && currentMouse.x <= maxX && currentMouse.y >= minY && currentMouse.y <= maxY)
-                        
-                        if stillOutside && !viewModel.showingSettings && !settings.isDraggingOut {
-                            withAnimation(.spring(response: 0.4, dampingFraction: 1.0)) {
-                                settings.isCollapsed = true
-                            }
-                            viewModel.hoverTimer?.invalidate()
-                        }
-                    }
-                }
-            } else {
-                viewModel.collapseTimer?.invalidate()
-                viewModel.collapseTimer = nil
-            }
-        }
-    }
 }
 
 // MARK: - Native Drag-and-Drop Overlay (Polished with Hit-Testing)
@@ -392,7 +355,7 @@ struct NativeDragOverlay: NSViewRepresentable {
     let urls: () -> [URL]
     let onTap: () -> Void
     let onDragStarted: () -> Void
-    let onDragEnded: (NSDragOperation) -> Void
+    let onDragEnded: (NSDragOperation, [URL]) -> Void
     let onHover: (Bool) -> Void
     
     func makeNSView(context: Context) -> NativeDragView {
@@ -418,7 +381,7 @@ class NativeDragView: NSView, NSDraggingSource {
     var urlsProvider: (() -> [URL])?
     var onTap: (() -> Void)?
     var onDragStarted: (() -> Void)?
-    var onDragEnded: ((NSDragOperation) -> Void)?
+    var onDragEnded: ((NSDragOperation, [URL]) -> Void)?
     var onHoverChange: ((Bool) -> Void)?
     
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
@@ -427,6 +390,8 @@ class NativeDragView: NSView, NSDraggingSource {
     
     private var dragStartLocation: NSPoint?
     private var hasInitiatedDrag = false
+    // URLs captured when the drag starts, so the end handler doesn't depend on later selection state
+    private var draggedURLs: [URL] = []
     private var trackingArea: NSTrackingArea?
     
     // Hit-testing bypass for the removal button area
@@ -494,8 +459,17 @@ class NativeDragView: NSView, NSDraggingSource {
             return item
         }
         
+        draggedURLs = urls
         onDragStarted?()
         self.beginDraggingSession(with: draggingItems, event: event, source: self)
+    }
+    
+    func draggingSession(_ session: NSDraggingSession, willBeginAt screenPoint: NSPoint) {
+        ShelfVisibilityController.shared.dragOutBegan(at: screenPoint)
+    }
+    
+    func draggingSession(_ session: NSDraggingSession, movedTo screenPoint: NSPoint) {
+        ShelfVisibilityController.shared.dragOutMoved(to: screenPoint)
     }
     
     func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
@@ -508,8 +482,12 @@ class NativeDragView: NSView, NSDraggingSource {
             finalOperation = []
         }
         
+        let urls = draggedURLs
+        draggedURLs = []
+        ShelfVisibilityController.shared.dragOutEnded()
+        
         DispatchQueue.main.async {
-            self.onDragEnded?(finalOperation)
+            self.onDragEnded?(finalOperation, urls)
         }
     }
 }
@@ -598,17 +576,12 @@ struct FileView: View {
                 onDragStarted: {
                     AppSettings.shared.isDraggingOut = true
                 },
-                onDragEnded: { operation in
+                onDragEnded: { operation, draggedURLs in
                     AppSettings.shared.isDraggingOut = false
                     if operation != [] {
                         let isCopy = NSEvent.modifierFlags.contains(.option)
                         if !isCopy {
-                            if isSelected {
-                                let urlsToRemove = viewModel.selectedFiles.map { $0.url }
-                                for url in urlsToRemove { viewModel.removeFile(withURL: url) }
-                            } else {
-                                viewModel.removeFile(withURL: item.url)
-                            }
+                            for url in draggedURLs { viewModel.removeFile(withURL: url) }
                         }
                     }
                 },
@@ -636,6 +609,14 @@ struct GridHeightPreferenceKey: PreferenceKey {
     static var defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
         value = max(value, nextValue())
+    }
+}
+
+struct ShelfCardFramePreferenceKey: PreferenceKey {
+    static var defaultValue: CGRect = .zero
+    static func reduce(value: inout CGRect, nextValue: () -> CGRect) {
+        let next = nextValue()
+        if next != .zero { value = next }
     }
 }
 

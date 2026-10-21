@@ -24,7 +24,6 @@ class FileShelfViewModel: ObservableObject {
     @Published var isHovered = false
     @Published var isDragOver = false
     
-    var hoverTimer: Timer? = nil
     var collapseTimer: Timer? = nil
     
     @Published var hoveringItemIds: Set<UUID> = []

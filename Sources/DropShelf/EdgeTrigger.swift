@@ -3,6 +3,9 @@ import AppKit
 
 class EdgeTrigger: ObservableObject {
     private var monitor: Any?
+    private var localMonitor: Any?
+    private var screenObserver: NSObjectProtocol?
+    private var cachedScreens: [NSScreen] = NSScreen.screens
     private let threshold: CGFloat = 5.0
     
     var onEdgeTouch: (() -> Void)?
@@ -11,17 +14,21 @@ class EdgeTrigger: ObservableObject {
         startMonitoring()
     }
     
-    private var lastLocation: NSPoint = .zero
-    
     func startMonitoring() {
-        print("EdgeTrigger monitoring started")
+        stopMonitoring()
+        cachedScreens = NSScreen.screens
+        screenObserver = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.cachedScreens = NSScreen.screens
+        }
         
         let handler: (NSEvent) -> Void = { [weak self] event in
             guard let self = self else { return }
+            // Already expanded: nothing to trigger (onEdgeTouch only acts when collapsed)
+            guard AppSettings.shared.isCollapsed else { return }
             let mouseLocation = NSEvent.mouseLocation
             
             // 1. Edge Detection (Active screen containing mouse)
-            if let targetScreen = NSScreen.screens.first(where: { NSMouseInRect(mouseLocation, $0.frame, false) }) {
+            if let targetScreen = self.cachedScreens.first(where: { NSMouseInRect(mouseLocation, $0.frame, false) }) {
                 let position = AppSettings.shared.position
                 let screenHeight = targetScreen.frame.height
                 let screenMinY = targetScreen.frame.minY
@@ -44,7 +51,6 @@ class EdgeTrigger: ObservableObject {
                     let isAtHorizontalCenter = mouseLocation.x >= centerMinX && mouseLocation.x <= centerMaxX
                     
                     if isAtTopEdge && isAtHorizontalCenter {
-                        print("Edge detected inside valid zone (\(position.rawValue)) at \(mouseLocation)")
                         self.trigger()
                     }
                 } else {
@@ -78,21 +84,18 @@ class EdgeTrigger: ObservableObject {
                         }
                         
                         if mouseLocation.y >= validMinY && mouseLocation.y <= validMaxY {
-                            print("Edge detected inside valid zone (\(position.rawValue)) at \(mouseLocation)")
                             self.trigger()
                         }
                     }
                 }
             }
-            
-            self.lastLocation = mouseLocation
         }
         
         // Global monitor (for when other apps are focused)
         monitor = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged], handler: handler)
         
         // Local monitor (for when our panel is focused)
-        NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { event in
+        localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { event in
             handler(event)
             return event
         }
@@ -104,9 +107,22 @@ class EdgeTrigger: ObservableObject {
         }
     }
     
-    deinit {
+    func stopMonitoring() {
         if let monitor = monitor {
             NSEvent.removeMonitor(monitor)
+            self.monitor = nil
         }
+        if let localMonitor = localMonitor {
+            NSEvent.removeMonitor(localMonitor)
+            self.localMonitor = nil
+        }
+        if let screenObserver = screenObserver {
+            NotificationCenter.default.removeObserver(screenObserver)
+            self.screenObserver = nil
+        }
+    }
+    
+    deinit {
+        stopMonitoring()
     }
 }
