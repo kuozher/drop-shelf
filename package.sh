@@ -1,10 +1,11 @@
 #!/bin/bash
+set -euo pipefail
 
 # DropShelf Packaging Script
 # This script bundles the Swift Package into a standalone macOS .app
 
 APP_NAME="DropShelf"
-VERSION="1.2.1"  # Single source of truth for the app version
+VERSION="1.3.1"  # Single source of truth for the app version
 BUILD_PATH=".build/release"
 APP_BUNDLE="$APP_NAME.app"
 CONTENTS_DIR="$APP_BUNDLE/Contents"
@@ -16,14 +17,10 @@ echo "🚀 Starting build for $APP_NAME..."
 # 1. Build in Release mode
 swift build -c release
 
-if [ $? -ne 0 ]; then
-    echo "❌ Build failed. Please check your code."
-    exit 1
-fi
-
 echo "📦 Creating App Bundle structure..."
 
-# 2. Create folder structure
+# 2. Clean previous bundle and create folder structure
+rm -rf "$APP_BUNDLE"
 mkdir -p "$MACOS_DIR"
 mkdir -p "$RESOURCES_DIR"
 
@@ -35,8 +32,9 @@ ICON_SOURCE="assets/icon.png"
 ICON_DEST="$RESOURCES_DIR/AppIcon.icns"
 
 if [ -f "$ICON_SOURCE" ]; then
-    echo "🎨 processing AppIcon from $ICON_SOURCE..."
+    echo "🎨 Processing AppIcon from $ICON_SOURCE..."
     ICONSET_DIR="AppIcon.iconset"
+    rm -rf "$ICONSET_DIR"
     mkdir -p "$ICONSET_DIR"
 
     # Generate standard icon sizes
@@ -77,6 +75,8 @@ cat > "$CONTENTS_DIR/Info.plist" <<EOF
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
     <string>$VERSION</string>
+    <key>CFBundleVersion</key>
+    <string>$VERSION</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>LSUIElement</key>
@@ -93,11 +93,6 @@ echo "🔐 Signing App with entitlements..."
 # Clean resource forks/detritus to prevent signing errors
 xattr -cr "$APP_BUNDLE"
 codesign --force --options runtime --sign - --entitlements DropShelf.entitlements "$APP_BUNDLE"
-
-if [ $? -ne 0 ]; then
-    echo "❌ Signing failed."
-    exit 1
-fi
 
 echo "✅ Success! $APP_BUNDLE has been created and signed."
 echo "👉 You can now move $APP_BUNDLE to your Applications folder or double-click it to run."

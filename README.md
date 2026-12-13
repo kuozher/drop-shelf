@@ -5,7 +5,7 @@
 ![Platform](https://img.shields.io/badge/platform-macOS-lightgrey)
 ![Language](https://img.shields.io/badge/language-Swift_5-orange)
 ![License](https://img.shields.io/badge/license-MIT-blue)
-![Version](https://img.shields.io/badge/version-1.0.1-green)
+![Version](https://img.shields.io/badge/version-1.3.1-green)
 
 **DropShelf** is a lightweight, native macOS utility that makes drag-and-drop operations easier. It provides a temporary "shelf" to hold files, images, and text while you navigate between different applications or spaces.
 
@@ -49,7 +49,7 @@
 3. **Important**: On first launch, Right-Click the app and select **Open** to bypass macOS security checks (since this is an open-source, non-notarized build).
 
 ### Option 2: Build from Source
-Requirements: macOS 12.0+, Xcode 14+ (or Swift Toolchain).
+Requirements: macOS 14.0+, Xcode 15+ (or Swift 5.9+ Toolchain).
 
 ```bash
 # Clone the repository

@@ -1,9 +1,10 @@
 import SwiftUI
 import AppKit
 
-// Event-driven expand/collapse controller for the topCenter (notch) shelf.
+// Unified event-driven expand/collapse controller for all shelf positions
+// (both topCenter notch mode and left/right side modes).
 // Decides when the expanded shelf should auto-collapse based on hover, drag-in,
-// drag-out and settings state. No polling: inputs come from an NSTrackingArea,
+// drag-out and settings state. No polling: inputs come from NSTrackingArea,
 // NSDraggingDestination / NSDraggingSource callbacks and SwiftUI state changes.
 @MainActor
 final class ShelfVisibilityController: NSObject {
@@ -18,7 +19,8 @@ final class ShelfVisibilityController: NSObject {
         didSet { rebuildTrackingArea() }
     }
 
-    // Visible card frame in SwiftUI global coordinates (hosting view space, top-left origin)
+    // Visible card frame in SwiftUI global coordinates (hosting view space, top-left origin).
+    // Used in topCenter mode where the NSWindow is permanently larger than the card.
     private var cardFrame: CGRect = .zero
 
     private var hoverInside = false
@@ -27,6 +29,7 @@ final class ShelfVisibilityController: NSObject {
     private var dragOutActive = false
     private var dragOutInside = false
     private var settingsOpen = false
+    private var marqueeActive = false
 
     private var trackingArea: NSTrackingArea?
     private weak var trackedView: NSView?
@@ -34,19 +37,27 @@ final class ShelfVisibilityController: NSObject {
     private var spaceObserver: NSObjectProtocol?
 
     private var settings: AppSettings { AppSettings.shared }
-    private var isActive: Bool { settings.position == .topCenter }
+    private var isTopCenter: Bool { settings.position.isTopCenter }
 
     private var keepOpen: Bool {
-        if settingsOpen { return true }
-        // During a drag session hover tracking is frozen, so trust the drag position instead
-        if dragOutActive { return dragOutInside }
+        if settingsOpen || marqueeActive { return true }
+        // During a drag-out session:
+        // - topCenter auto-collapses when dragged outside the card (and re-expands if dragged back)
+        // - side modes stay open until the drag ends, then re-evaluate cursor location
+        if dragOutActive {
+            return isTopCenter ? dragOutInside : true
+        }
         if dragInActive { return dragInInside }
         return hoverInside
     }
 
     private override init() {
         super.init()
-        spaceObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
+        spaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.refreshHover()
             }
@@ -55,24 +66,42 @@ final class ShelfVisibilityController: NSObject {
 
     // MARK: - Geometry
 
-    // Card rect (plus margin) in host view coordinates, clipped to the view bounds
+    // Visible card rect (plus margin for topCenter) in host view coordinates
     private var trackingRectInView: CGRect? {
-        guard let host = hostView, cardFrame.width > 0, cardFrame.height > 0 else { return nil }
-        var rect = cardFrame
-        if !host.isFlipped {
-            rect.origin.y = host.bounds.height - cardFrame.maxY
+        guard let host = hostView, !host.bounds.isEmpty else { return nil }
+
+        if isTopCenter {
+            guard cardFrame.width > 0, cardFrame.height > 0 else { return nil }
+            var rect = cardFrame
+            if !host.isFlipped {
+                rect.origin.y = host.bounds.height - cardFrame.maxY
+            }
+            rect = rect.insetBy(dx: -margin, dy: -margin).intersection(host.bounds)
+            return rect.isNull || rect.isEmpty ? nil : rect
+        } else {
+            return host.bounds
         }
-        rect = rect.insetBy(dx: -margin, dy: -margin).intersection(host.bounds)
-        return rect.isNull || rect.isEmpty ? nil : rect
     }
 
     // Same rect in screen coordinates (AppKit, bottom-left origin) on the panel's screen
     private var shelfScreenRect: CGRect? {
         guard let host = hostView, let window = host.window, let rect = trackingRectInView else { return nil }
         var screenRect = window.convertToScreen(host.convert(rect, to: nil))
-        // Extend above the window so the topmost screen row (y == screen.maxY) counts as inside
-        screenRect.size.height += margin
+        if isTopCenter {
+            // Extend above the window so the topmost screen row (y == screen.maxY) counts as inside
+            screenRect.size.height += margin
+        } else {
+            screenRect = screenRect.insetBy(dx: -margin, dy: -margin)
+        }
         return screenRect
+    }
+
+    // True only when the shelf is visibly expanded and the given screen point lands inside the card.
+    // Used by NativeDragView to prevent accidental deletion on self-drop without blocking
+    // drops onto other apps sitting behind the transparent lower area of the 348x800 topCenter window.
+    func containsVisibleShelf(screenPoint: NSPoint) -> Bool {
+        guard !settings.isCollapsed, let rect = shelfScreenRect else { return false }
+        return rect.contains(screenPoint)
     }
 
     private func isMouseInsideShelf() -> Bool {
@@ -85,7 +114,9 @@ final class ShelfVisibilityController: NSObject {
     func updateCardFrame(_ frame: CGRect) {
         guard frame != cardFrame else { return }
         cardFrame = frame
-        refreshHover()
+        if isTopCenter {
+            refreshHover()
+        }
     }
 
     func setSettingsOpen(_ open: Bool) {
@@ -97,12 +128,22 @@ final class ShelfVisibilityController: NSObject {
         }
     }
 
+    func setMarqueeActive(_ active: Bool) {
+        guard marqueeActive != active else { return }
+        marqueeActive = active
+        if active {
+            evaluate()
+        } else {
+            refreshHover()
+        }
+    }
+
     // One-shot sync of hover state with the real cursor position.
     // Rebuilding the tracking area also lets AppKit re-evaluate its inside/outside state,
     // which can go stale after a drag session (no enter/exit events are sent during drags).
     func refreshHover() {
         rebuildTrackingArea()
-        hoverInside = isActive && isMouseInsideShelf()
+        hoverInside = !settings.isCollapsed && isMouseInsideShelf()
         evaluate()
     }
 
@@ -151,7 +192,7 @@ final class ShelfVisibilityController: NSObject {
             trackingArea = nil
             trackedView = nil
         }
-        guard isActive, let host = hostView, let rect = trackingRectInView else { return }
+        guard !settings.isCollapsed, let host = hostView, let rect = trackingRectInView else { return }
         // No .assumeInside: AppKit checks the initial cursor location, so a later exit is still reported
         let area = NSTrackingArea(
             rect: rect,
@@ -179,15 +220,10 @@ final class ShelfVisibilityController: NSObject {
     // MARK: - Decision
 
     private func evaluate() {
-        guard isActive else {
-            cancelPendingCollapse()
-            return
-        }
-
         if keepOpen {
             cancelPendingCollapse()
-            // Dragging an item back over the (hidden but still mounted) card re-expands it
-            if dragOutActive && settings.isCollapsed {
+            // Dragging an item back over the (hidden but still mounted) topCenter card re-expands it
+            if isTopCenter && dragOutActive && settings.isCollapsed {
                 withAnimation(.spring(response: 0.4, dampingFraction: 1.0)) {
                     settings.isCollapsed = false
                 }
@@ -201,20 +237,21 @@ final class ShelfVisibilityController: NSObject {
         }
 
         guard pendingCollapse == nil else { return }
+        let delay = (isTopCenter && dragOutActive) ? dragOutCollapseDelay : collapseDelay
         let workItem = DispatchWorkItem { [weak self] in
             MainActor.assumeIsolated {
                 self?.performPendingCollapse()
             }
         }
         pendingCollapse = workItem
-        DispatchQueue.main.asyncAfter(deadline: .now() + (dragOutActive ? dragOutCollapseDelay : collapseDelay), execute: workItem)
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: workItem)
     }
 
     private func performPendingCollapse() {
         pendingCollapse = nil
-        guard isActive, !settings.isCollapsed, !keepOpen else { return }
+        guard !settings.isCollapsed, !keepOpen else { return }
 
-        // Outside a drag-out session, confirm with the real cursor position (re-entry cancels)
+        // Outside an active drag session, confirm with the real cursor position (re-entry cancels)
         if !dragOutActive && !dragInActive && isMouseInsideShelf() {
             refreshHover()
             return
